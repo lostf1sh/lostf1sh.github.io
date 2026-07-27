@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import satori from "satori";
 import { Resvg } from "@resvg/resvg-js";
 import { getPosts } from "./posts.mjs";
+import { SITE, pages, pageUrl } from "./site.mjs";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const fontsDir = path.join(rootDir, "scripts", "og-fonts");
@@ -119,33 +120,63 @@ await writeFile(
 
 console.log(`og: wrote ${posts.length + 1} cards to dist/og/`);
 
-const SITE = "https://moli.codes";
-const staticRoutes = ["/", "/blog", "/projects", "/now", "/colophon"];
+const base = SITE.url;
+const postUrl = (post) => `${base}/blog/${post.slug}`;
+
 const urls = [
-  ...staticRoutes.map((route) => ({ loc: `${SITE}${route}` })),
-  ...posts.map((post) => ({ loc: `${SITE}/blog/${post.slug}`, lastmod: new Date(post.date).toISOString().slice(0, 10) })),
+  ...pages.map((page) => ({ loc: `${base}${pageUrl(page)}` })),
+  ...posts.map((post) => ({ loc: postUrl(post), lastmod: new Date(post.date).toISOString().slice(0, 10) })),
 ];
 const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
   .map(({ loc, lastmod }) => `  <url><loc>${loc}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>`)
   .join("\n")}\n</urlset>\n`;
 await writeFile(path.join(rootDir, "dist", "sitemap.xml"), sitemap);
 
-const llms = `# moli.codes
+const escapeXml = (value) =>
+  String(value).replace(/[<>&'"]/g, (char) => `&${{ "<": "lt", ">": "gt", "&": "amp", "'": "apos", '"': "quot" }[char]};`);
+
+const items = posts
+  .map((post) =>
+    [
+      "    <item>",
+      `      <title>${escapeXml(post.title)}</title>`,
+      `      <link>${postUrl(post)}</link>`,
+      `      <guid isPermaLink="true">${postUrl(post)}</guid>`,
+      `      <pubDate>${new Date(post.date).toUTCString()}</pubDate>`,
+      `      <description>${escapeXml(post.excerpt)}</description>`,
+      ...post.tags.map((tag) => `      <category>${escapeXml(tag)}</category>`),
+      "    </item>",
+    ].join("\n"),
+  )
+  .join("\n");
+
+const feed = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>${escapeXml(SITE.name)}</title>
+    <link>${base}</link>
+    <description>${escapeXml(SITE.description)}</description>
+    <language>${SITE.language}</language>
+    <atom:link href="${base}/feed.xml" rel="self" type="application/rss+xml" />
+    <lastBuildDate>${new Date(posts[0]?.date ?? Date.now()).toUTCString()}</lastBuildDate>
+${items}
+  </channel>
+</rss>
+`;
+await writeFile(path.join(rootDir, "dist", "feed.xml"), feed);
+
+const llms = `# ${SITE.name}
 
 > Personal site of moli (lostf1sh) — developer from Turkey. Small tools, web experiments, and a blog about what they learn.
 
 ## Pages
 
-- [Home](${SITE}/): live status, now playing, quick links
-- [Blog](${SITE}/blog): all posts
-- [Projects](${SITE}/projects): selected work
-- [Now](${SITE}/now): what moli is up to right now
-- [Colophon](${SITE}/colophon): how this site is built
+${pages.map((page) => `- [${page.name}](${base}${pageUrl(page)}): ${page.summary}`).join("\n")}
 
 ## Posts
 
-${posts.map((post) => `- [${post.title}](${SITE}/blog/${post.slug}): ${post.excerpt}`.trimEnd()).join("\n")}
+${posts.map((post) => `- [${post.title}](${postUrl(post)}): ${post.excerpt}`.trimEnd()).join("\n")}
 `;
 await writeFile(path.join(rootDir, "dist", "llms.txt"), llms);
 
-console.log(`seo: wrote sitemap.xml (${urls.length} urls) and llms.txt`);
+console.log(`seo: wrote sitemap.xml (${urls.length} urls), feed.xml (${posts.length} items) and llms.txt`);

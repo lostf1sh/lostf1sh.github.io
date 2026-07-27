@@ -13,7 +13,7 @@ vue 3 · vite · tailwind css · bun
 - last.fm recent tracks
 - markdown blog with related posts
 - command palette, theme toggle, boot sequence
-- generated rss, sitemap, robots assets
+- generated og cards, rss feed, sitemap, llms.txt
 - spa routing (cloudflare pages auto-serves index.html when no 404.html exists)
 
 ## setup

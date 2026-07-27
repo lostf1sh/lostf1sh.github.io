@@ -1,13 +1,8 @@
 <script setup>
 import { useRoute } from "vue-router";
+import { navItems } from "../../scripts/site.mjs";
 
 const route = useRoute();
-
-const navItems = [
-    { name: "Blog", path: "/blog", label: "blog" },
-    { name: "Projects", path: "/projects", label: "projects" },
-    { name: "Now", path: "/now", label: "now" },
-];
 
 const isActive = (item) => route.name === item.name;
 </script>

@@ -16,14 +16,24 @@ const escapeAttribute = (text) => text
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 
+// marked hands back escaped html, so an apostrophe arrives as &#39;. anything
+// reading a heading as plain text — the id, the toc, the aria-label — wants the
+// character back, otherwise it gets escaped a second time and shows up raw.
+const decodeEntities = (text) => text
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
 let codeBlockCounter = 0;
 
 const marked = new Marked({
     renderer: {
         heading({ tokens, depth }) {
             const text = this.parser.parseInline(tokens);
-            const id = slugify(text);
-            const plainText = text.replace(/<[^>]+>/g, "").trim();
+            const plainText = decodeEntities(text.replace(/<[^>]+>/g, "")).trim();
+            const id = slugify(plainText);
             const classes = {
                 1: "text-2xl font-semibold text-ink-text mt-8 mb-4",
                 2: "text-xl font-semibold text-ink-text mt-8 mb-4",

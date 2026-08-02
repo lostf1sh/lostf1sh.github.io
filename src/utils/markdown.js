@@ -26,7 +26,19 @@ const decodeEntities = (text) => text
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
 
+// Everything rendered here ends up inside v-html, so anything that reaches the
+// page as literal text has to be escaped on the way out. Code is the only place
+// where the source is meant to be shown rather than interpreted.
+const escapeHtml = (text) => String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+const isExternal = (href) => /^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith("mailto:");
+
 let codeBlockCounter = 0;
+let headings = [];
 
 const marked = new Marked({
     renderer: {
@@ -34,6 +46,7 @@ const marked = new Marked({
             const text = this.parser.parseInline(tokens);
             const plainText = decodeEntities(text.replace(/<[^>]+>/g, "")).trim();
             const id = slugify(plainText);
+            headings.push({ depth, id, text: plainText });
             const classes = {
                 1: "text-2xl font-semibold text-ink-text mt-8 mb-4",
                 2: "text-xl font-semibold text-ink-text mt-8 mb-4",
@@ -47,22 +60,25 @@ const marked = new Marked({
         },
         link({ href, tokens }) {
             const text = this.parser.parseInline(tokens);
-            return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="text-ink-text underline decoration-ink-subtle/40 underline-offset-2 hover:text-ink-mint hover:decoration-ink-mint transition-colors">${text}</a>`;
+            // A new tab is for leaving the site. An anchor on this page or a link
+            // to another page of it should stay where the reader already is.
+            const away = isExternal(href) ? ' target="_blank" rel="noopener noreferrer"' : "";
+            return `<a href="${escapeAttribute(href)}"${away} class="text-ink-text underline decoration-ink-subtle/40 underline-offset-2 hover:text-ink-mint hover:decoration-ink-mint transition-colors">${text}</a>`;
         },
         image({ href, text }) {
-            return `<img src="${href}" alt="${text}" loading="lazy" class="border border-ink-surface my-4 max-w-full h-auto">`;
+            return `<img src="${escapeAttribute(href)}" alt="${escapeAttribute(text || "")}" loading="lazy" decoding="async" class="border border-ink-surface my-4 max-w-full h-auto">`;
         },
         code({ text, lang }) {
             const id = `code-block-${codeBlockCounter++}`;
-            const languageClass = lang ? `language-${lang.toLowerCase()}` : "";
-            const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const languageClass = lang ? `language-${lang.toLowerCase().replace(/[^a-z0-9-]/g, "")}` : "";
+            const escaped = escapeHtml(text);
             return `<div class="relative group">
                 <button data-copy-target="${id}" class="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity text-xs text-ink-subtle hover:text-ink-mint px-2 py-1 bg-ink-crust border border-ink-surface cursor-pointer z-10">copy</button>
                 <pre class="bg-ink-surface/40 border border-ink-surface p-4 overflow-x-auto my-4"><code id="${id}" class="${languageClass}">${escaped}</code></pre>
             </div>`;
         },
         codespan({ text }) {
-            return `<code class="bg-ink-surface/50 px-1.5 py-0.5 text-ink-text text-[0.9em]">${text}</code>`;
+            return `<code class="bg-ink-surface/50 px-1.5 py-0.5 text-ink-text text-[0.9em]">${escapeHtml(text)}</code>`;
         },
         blockquote({ tokens }) {
             const body = this.parser.parse(tokens);
@@ -109,7 +125,14 @@ const marked = new Marked({
     },
 });
 
-export const renderMarkdown = (content) => {
+export const renderMarkdown = (content) => renderPost(content).html;
+
+// The table of contents used to be scraped back out of the finished html with a
+// regex, which meant every change to the heading markup could quietly break it.
+// The renderer already knows every heading it wrote, so it hands them over.
+export const renderPost = (content) => {
     codeBlockCounter = 0;
-    return marked.parse(content);
+    headings = [];
+    const html = marked.parse(content);
+    return { html, headings };
 };

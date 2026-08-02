@@ -17,6 +17,36 @@ export const getPostBySlug = async (slug) => {
   return { ...meta, content: content.trim() };
 };
 
+// Search over what a post actually says, not just its title and excerpt. The
+// bodies are separate chunks, so this is only ever called after someone starts
+// typing — the list itself never pays for it.
+const stripMarkdown = (body) =>
+  body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*_`~|-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+
+let searchIndexPromise = null;
+
+export const getSearchIndex = () => {
+  searchIndexPromise ??= Promise.all(
+    manifest.map(async (post) => {
+      const loadBody = bodyLoaders[`/posts/${post.slug}.md`];
+      if (!loadBody) return [post.slug, ""];
+      const { content } = parseFrontmatter(await loadBody());
+      return [post.slug, stripMarkdown(content)];
+    }),
+  )
+    .then((entries) => Object.fromEntries(entries))
+    .catch((error) => {
+      searchIndexPromise = null;
+      throw error;
+    });
+  return searchIndexPromise;
+};
+
 const tokenize = (value) =>
   (value || "").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2);
 

@@ -3,7 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import satori from "satori";
 import { Resvg } from "@resvg/resvg-js";
-import { getPosts } from "./posts.mjs";
+import { marked } from "marked";
+import { getPosts, getPostBody } from "./posts.mjs";
 import { SITE, pages, pageUrl } from "./site.mjs";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
@@ -135,23 +136,35 @@ await writeFile(path.join(rootDir, "dist", "sitemap.xml"), sitemap);
 const escapeXml = (value) =>
   String(value).replace(/[<>&'"]/g, (char) => `&${{ "<": "lt", ">": "gt", "&": "amp", "'": "apos", '"': "quot" }[char]};`);
 
-const items = posts
-  .map((post) =>
-    [
-      "    <item>",
-      `      <title>${escapeXml(post.title)}</title>`,
-      `      <link>${postUrl(post)}</link>`,
-      `      <guid isPermaLink="true">${postUrl(post)}</guid>`,
-      `      <pubDate>${new Date(post.date).toUTCString()}</pubDate>`,
-      `      <description>${escapeXml(post.excerpt)}</description>`,
-      ...post.tags.map((tag) => `      <category>${escapeXml(tag)}</category>`),
-      "    </item>",
-    ].join("\n"),
+// The feed used to carry the excerpt only, so a reader had to come to the site
+// to read anything. Plain marked here, not the site renderer — feed readers
+// strip the classes anyway, and relative links have to be made absolute.
+const renderForFeed = (body) =>
+  marked
+    .parse(body, { async: false })
+    .replace(/(href|src)="\/(?!\/)/g, `$1="${base}/`);
+
+const items = (
+  await Promise.all(
+    posts.map(async (post) => {
+      const html = renderForFeed(await getPostBody(rootDir, post.slug));
+      return [
+        "    <item>",
+        `      <title>${escapeXml(post.title)}</title>`,
+        `      <link>${postUrl(post)}</link>`,
+        `      <guid isPermaLink="true">${postUrl(post)}</guid>`,
+        `      <pubDate>${new Date(post.date).toUTCString()}</pubDate>`,
+        `      <description>${escapeXml(post.excerpt)}</description>`,
+        `      <content:encoded><![CDATA[${html.replace(/]]>/g, "]]&gt;")}]]></content:encoded>`,
+        ...post.tags.map((tag) => `      <category>${escapeXml(tag)}</category>`),
+        "    </item>",
+      ].join("\n");
+    }),
   )
-  .join("\n");
+).join("\n");
 
 const feed = `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
   <channel>
     <title>${escapeXml(SITE.name)}</title>
     <link>${base}</link>

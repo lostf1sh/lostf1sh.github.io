@@ -1,0 +1,73 @@
+/* prism-tomorrow is a dark theme: it paints code #ccc and assumes a near-black
+   background behind it. In the light theme the block sits on ~#e9e9e9, so that
+   grey lands at about 1.2:1 and the code all but disappears.
+
+   These overrides only apply under [data-theme="light"] and are built from the
+   palette in base.css, so the highlighting stays the same family of colours the
+   rest of the site uses instead of a second, unrelated one. */
+
+[data-theme="light"] code[class*="language-"],
+[data-theme="light"] pre[class*="language-"] {
+    color: rgb(var(--color-text));
+    text-shadow: none;
+}
+
+[data-theme="light"] pre[class*="language-"]::selection,
+[data-theme="light"] pre[class*="language-"] ::selection,
+[data-theme="light"] code[class*="language-"]::selection,
+[data-theme="light"] code[class*="language-"] ::selection {
+    background: rgb(var(--color-overlay) / 0.6);
+    text-shadow: none;
+}
+
+[data-theme="light"] .token.comment,
+[data-theme="light"] .token.prolog,
+[data-theme="light"] .token.doctype,
+[data-theme="light"] .token.cdata {
+    color: rgb(var(--color-subtle));
+}
+
+[data-theme="light"] .token.punctuation,
+[data-theme="light"] .token.operator,
+[data-theme="light"] .token.entity,
+[data-theme="light"] .token.url {
+    color: rgb(var(--color-subtle));
+}
+
+[data-theme="light"] .token.keyword,
+[data-theme="light"] .token.atrule,
+[data-theme="light"] .token.attr-value,
+[data-theme="light"] .token.tag {
+    color: rgb(var(--color-blue));
+}
+
+[data-theme="light"] .token.string,
+[data-theme="light"] .token.char,
+[data-theme="light"] .token.attr-name,
+[data-theme="light"] .token.selector,
+[data-theme="light"] .token.builtin,
+[data-theme="light"] .token.inserted {
+    color: rgb(var(--color-mint));
+}
+
+[data-theme="light"] .token.number,
+[data-theme="light"] .token.boolean,
+[data-theme="light"] .token.constant,
+[data-theme="light"] .token.symbol,
+[data-theme="light"] .token.property {
+    color: rgb(var(--color-yellow));
+}
+
+[data-theme="light"] .token.function,
+[data-theme="light"] .token.class-name,
+[data-theme="light"] .token.regex,
+[data-theme="light"] .token.variable,
+[data-theme="light"] .token.important,
+[data-theme="light"] .token.deleted {
+    color: rgb(var(--color-red));
+}
+
+[data-theme="light"] .token.important,
+[data-theme="light"] .token.bold {
+    font-weight: 600;
+}

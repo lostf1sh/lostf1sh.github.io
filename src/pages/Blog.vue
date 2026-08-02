@@ -3,12 +3,14 @@ import { nextTick, onBeforeUnmount, onMounted, ref, computed, watch } from "vue"
 import { useRoute, useRouter } from "vue-router";
 import { motion } from "motion-v";
 import "prismjs/themes/prism-tomorrow.css";
+import "@/assets/prism-light.css";
 import SiteNav from "@/components/SiteNav.vue";
 import SiteFooter from "@/components/SiteFooter.vue";
 import {
     getAllPosts,
     getPostBySlug,
     getRelatedPosts,
+    getSearchIndex,
     formatDate,
 } from "@/services/blogService";
 import { recordView } from "@/services/viewsService";
@@ -16,34 +18,56 @@ import { updateMeta } from "@/utils/seo";
 import { staggerContainer, fadeUp } from "@/utils/motion";
 
 const posts = getAllPosts();
-const view = ref("list");
+const view = ref("list"); // list | post | missing
+const missingSlug = ref("");
 const currentPost = ref(null);
 const viewCount = ref(null);
 const renderedHtml = ref("");
+const postHeadings = ref([]);
 const articleContentRef = ref(null);
 const toastMessage = ref("");
 let toastTimeoutId = null;
 let PrismInstance = null;
-let renderMarkdownFn = null;
+let renderPostFn = null;
 
 const renderPostHtml = async (content) => {
-    if (!renderMarkdownFn) {
-        ({ renderMarkdown: renderMarkdownFn } = await import("@/utils/markdown"));
+    if (!renderPostFn) {
+        ({ renderPost: renderPostFn } = await import("@/utils/markdown"));
     }
-    return renderMarkdownFn(content);
+    return renderPostFn(content);
 };
 
 const searchQuery = ref("");
 const activeTag = ref("");
 
 const readingProgress = ref(0);
-let rafId = null;
+const activeHeadingId = ref("");
+let scrollFrame = 0;
+let headingEls = [];
 
 const updateReadingProgress = () => {
-    rafId = requestAnimationFrame(() => {
-        const scrollTop = window.scrollY;
-        const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-        readingProgress.value = docHeight > 0 ? Math.min((scrollTop / docHeight) * 100, 100) : 0;
+    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+    readingProgress.value = docHeight > 0 ? Math.min((window.scrollY / docHeight) * 100, 100) : 0;
+};
+
+const updateActiveHeading = () => {
+    if (!headingEls.length) return;
+    let current = headingEls[0].id;
+    for (const el of headingEls) {
+        if (el.getBoundingClientRect().top > 120) break;
+        current = el.id;
+    }
+    activeHeadingId.value = current;
+};
+
+// One frame in flight at a time. Scroll fires far more often than the screen
+// refreshes, and without this every event queued its own callback.
+const onScroll = () => {
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        updateReadingProgress();
+        updateActiveHeading();
     });
 };
 
@@ -51,6 +75,7 @@ const route = useRoute();
 const router = useRouter();
 
 const asSlug = (value) => (typeof value === "string" ? value : "");
+const postPath = (slug) => `/blog/${slug}`;
 
 const tagFilters = computed(() => {
     const counts = new Map();
@@ -64,26 +89,61 @@ const tagFilters = computed(() => {
         .map(([tag]) => tag);
 });
 
+// Titles and tags match instantly off the manifest. The bodies live in separate
+// chunks, so the full-text index is only fetched once someone actually types —
+// until it lands, search quietly stays a metadata search.
+const searchIndex = ref(null);
+let searchIndexPromise = null;
+
+const ensureSearchIndex = () => {
+    searchIndexPromise ??= getSearchIndex()
+        .then((index) => { searchIndex.value = index; })
+        .catch(() => { searchIndexPromise = null; });
+};
+
 const filteredPosts = computed(() => {
     const q = searchQuery.value.trim().toLowerCase();
     return posts.filter((p) => {
         if (activeTag.value && !p.tags.some((t) => t.toLowerCase() === activeTag.value)) return false;
-        return !q || `${p.title} ${p.excerpt} ${p.tags.join(" ")}`.toLowerCase().includes(q);
+        if (!q) return true;
+        if (`${p.title} ${p.excerpt} ${p.tags.join(" ")}`.toLowerCase().includes(q)) return true;
+        return searchIndex.value?.[p.slug]?.includes(q) ?? false;
     });
 });
 
-const toggleTag = (tag) => {
-    activeTag.value = activeTag.value === tag ? "" : tag;
+const searchingBodies = computed(() => Boolean(searchQuery.value.trim()) && searchIndex.value === null);
+
+const syncFilterQuery = () => {
     const nextQuery = { ...route.query };
     if (activeTag.value) nextQuery.tag = activeTag.value;
     else delete nextQuery.tag;
-    router.replace({ query: nextQuery });
+
+    const q = searchQuery.value.trim();
+    if (q) nextQuery.q = q;
+    else delete nextQuery.q;
+
+    router.replace({ query: nextQuery }).catch(() => { });
+};
+
+const toggleTag = (tag) => {
+    activeTag.value = activeTag.value === tag ? "" : tag;
+    syncFilterQuery();
 };
 
 const clearFilters = () => {
     searchQuery.value = "";
-    if (activeTag.value) toggleTag(activeTag.value);
+    activeTag.value = "";
+    syncFilterQuery();
 };
+
+let searchSyncId = null;
+
+watch(searchQuery, (q) => {
+    if (q.trim()) ensureSearchIndex();
+    if (view.value !== "list") return;
+    if (searchSyncId) clearTimeout(searchSyncId);
+    searchSyncId = setTimeout(syncFilterQuery, 300);
+});
 
 const adjacentPosts = computed(() => {
     if (!currentPost.value) return { prev: null, next: null };
@@ -99,19 +159,8 @@ const relatedPosts = computed(() => {
     return getRelatedPosts(currentPost.value.slug, 3);
 });
 
-const unescapeAttribute = (text) => text
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-
 const tocItems = computed(() => {
-    const items = [];
-    const headingRe = /<h([23]) id="([^"]+)" data-heading-text="([^"]*)"/g;
-    let match;
-    while ((match = headingRe.exec(renderedHtml.value))) {
-        items.push({ depth: Number(match[1]), id: match[2], text: unescapeAttribute(match[3]) });
-    }
+    const items = postHeadings.value.filter((item) => item.depth === 2 || item.depth === 3);
     if (items.length > 12) {
         const topLevel = items.filter((item) => item.depth === 2);
         if (topLevel.length >= 3) return topLevel;
@@ -129,28 +178,45 @@ const scrollToHeading = (id) => {
     history.replaceState(history.state, "", `#${id}`);
 };
 
+// Where the reader was in the list before opening a post. Coming back to the
+// top of a list you had scrolled halfway down loses your place.
+let listScrollY = 0;
+
 const openPost = async (slug) => {
+    if (view.value === "list") listScrollY = window.scrollY;
+
     const meta = posts.find((p) => p.slug === slug);
     if (!meta) {
         currentPost.value = null;
-        if (route.params.slug || route.query.post) {
-            renderedHtml.value = "";
-            router.replace({ name: "Blog", params: { slug: undefined }, query: {} });
-        }
+        renderedHtml.value = "";
+        postHeadings.value = [];
+        missingSlug.value = slug;
+        view.value = "missing";
+        updateMeta({
+            title: "not found | moli.codes",
+            description: "That post does not exist.",
+            url: `https://moli.codes/blog/${slug}`,
+        });
         return;
     }
 
     currentPost.value = { ...meta, content: "" };
     renderedHtml.value = "";
+    postHeadings.value = [];
+    headingEls = [];
+    activeHeadingId.value = "";
     view.value = "post";
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // Instant, not smooth: from the bottom of a long list a smooth scroll means
+    // watching the page fly past before the post you asked for shows up.
+    window.scrollTo({ top: 0, behavior: "auto" });
 
     viewCount.value = null;
     recordView(slug).then((views) => {
         if (currentPost.value?.slug === slug) viewCount.value = views;
     });
 
-    if (asSlug(route.params.slug) !== slug || route.query.post) {
+    // ?post=slug is the old link shape; rewrite it to the real path.
+    if (route.query.post) {
         const nextQuery = { ...route.query };
         delete nextQuery.post;
         router.replace({ name: "Blog", params: { slug }, query: nextQuery });
@@ -165,26 +231,38 @@ const openPost = async (slug) => {
     const post = await getPostBySlug(slug);
     if (!post || currentPost.value?.slug !== slug) return;
     currentPost.value = post;
-    renderedHtml.value = await renderPostHtml(post.content);
+    const rendered = await renderPostHtml(post.content);
+    renderedHtml.value = rendered.html;
+    postHeadings.value = rendered.headings;
     void highlightCodeBlocks();
 };
 
-const goBack = ({ skipQueryUpdate = false } = {}) => {
+const showList = async () => {
     view.value = "list";
     currentPost.value = null;
     renderedHtml.value = "";
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    postHeadings.value = [];
+    headingEls = [];
+    missingSlug.value = "";
+    readingProgress.value = 0;
     updateMeta({
         title: "Blog | moli.codes",
         description: "Thoughts on code, tools, and random stuff.",
         url: "https://moli.codes/blog",
     });
-    if (!skipQueryUpdate && (route.params.slug || route.query.post)) {
-        const newQuery = { ...route.query };
-        delete newQuery.post;
-        router.replace({ name: "Blog", params: { slug: undefined }, query: newQuery });
-    }
+    await nextTick();
+    // The router does its own scroll restore on every navigation; land after it.
+    requestAnimationFrame(() => window.scrollTo({ top: listScrollY, behavior: "auto" }));
 };
+
+// Filters survive a trip into a post and back out again.
+const listQuery = computed(() => {
+    const query = {};
+    if (activeTag.value) query.tag = activeTag.value;
+    const q = searchQuery.value.trim();
+    if (q) query.q = q;
+    return query;
+});
 
 const ensurePostEnhancers = async () => {
     if (PrismInstance) return;
@@ -198,11 +276,8 @@ const ensurePostEnhancers = async () => {
     PrismInstance = prismModule.default;
 };
 
-const handleCopyClick = async (e) => {
-    const button = e.target.closest("[data-copy-target]");
-    if (!button) return;
-    const targetId = button.getAttribute("data-copy-target");
-    const codeEl = document.getElementById(targetId);
+const copyCodeBlock = async (button) => {
+    const codeEl = document.getElementById(button.getAttribute("data-copy-target"));
     if (!codeEl) return;
     try {
         await navigator.clipboard.writeText(codeEl.textContent);
@@ -212,34 +287,78 @@ const handleCopyClick = async (e) => {
     } catch { }
 };
 
+const isPlainClick = (e) => !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0;
+
+const handleArticleClick = (e) => {
+    const button = e.target.closest("[data-copy-target]");
+    if (button) {
+        void copyCodeBlock(button);
+        return;
+    }
+
+    // A link to another page of this site inside a post is still this app —
+    // route it instead of reloading the whole thing. Modified clicks are left
+    // to the browser so cmd-click still opens a tab.
+    const link = e.target.closest("a[href]");
+    if (!link || link.target === "_blank" || !isPlainClick(e)) return;
+    const href = link.getAttribute("href");
+    if (!href?.startsWith("/") || href.startsWith("//")) return; // // is another origin
+    e.preventDefault();
+    router.push(href);
+};
+
 const highlightCodeBlocks = async () => {
     await ensurePostEnhancers();
     await nextTick();
     if (PrismInstance && articleContentRef.value) {
         PrismInstance.highlightAllUnder(articleContentRef.value);
     }
+    headingEls = articleContentRef.value
+        ? [...articleContentRef.value.querySelectorAll("h2[id], h3[id]")]
+        : [];
+    updateActiveHeading();
 };
 
 const progressPercent = computed(() => Math.round(readingProgress.value));
 
+// ← and → walk the archive from inside a post, the way the older/newer links do.
+const handleKeydown = (e) => {
+    if (view.value !== "post" || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const target = e.target;
+    const tag = target?.tagName?.toLowerCase();
+    if (tag === "input" || tag === "textarea" || target?.isContentEditable) return;
+
+    const destination =
+        e.key === "ArrowLeft" ? adjacentPosts.value.prev :
+        e.key === "ArrowRight" ? adjacentPosts.value.next : null;
+    if (!destination) return;
+    e.preventDefault();
+    router.push(postPath(destination.slug));
+};
+
 onMounted(() => {
     activeTag.value = asSlug(route.query.tag).toLowerCase();
+    searchQuery.value = asSlug(route.query.q);
+    if (searchQuery.value.trim()) ensureSearchIndex();
     const slug = asSlug(route.params.slug) || asSlug(route.query.post);
     if (slug) openPost(slug);
-    window.addEventListener("scroll", updateReadingProgress, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("keydown", handleKeydown);
 });
 
 onBeforeUnmount(() => {
-    window.removeEventListener("scroll", updateReadingProgress);
-    if (rafId) cancelAnimationFrame(rafId);
+    window.removeEventListener("scroll", onScroll);
+    window.removeEventListener("keydown", handleKeydown);
+    if (scrollFrame) cancelAnimationFrame(scrollFrame);
     if (toastTimeoutId) clearTimeout(toastTimeoutId);
+    if (searchSyncId) clearTimeout(searchSyncId);
 });
 
 watch(articleContentRef, (el, _, onCleanup) => {
     if (el) {
-        el.addEventListener("click", handleCopyClick);
+        el.addEventListener("click", handleArticleClick);
         void highlightCodeBlocks();
-        onCleanup(() => { el.removeEventListener("click", handleCopyClick); });
+        onCleanup(() => { el.removeEventListener("click", handleArticleClick); });
     }
 });
 
@@ -249,7 +368,7 @@ watch(
         const currentSlug = asSlug(slugParam) || asSlug(postQuery);
         const previousSlug = asSlug(prev?.[0]) || asSlug(prev?.[1]);
         if (currentSlug && currentSlug !== previousSlug) openPost(currentSlug);
-        else if (!currentSlug && view.value === "post") goBack({ skipQueryUpdate: true });
+        else if (!currentSlug && view.value !== "list") showList();
     },
 );
 
@@ -284,6 +403,8 @@ const listContainer = staggerContainer(0.05);
                 </motion.h1>
                 <motion.p :variants="fadeUp" class="mt-2 text-ink-subtle">
                     {{ posts.length }} notes on code, tools, and the systems i build.
+                    <span class="text-ink-subtle/50">·</span>
+                    <a href="/feed.xml" class="text-ink-subtle hover:text-ink-mint transition-colors underline decoration-ink-surface underline-offset-2">rss</a>
                 </motion.p>
 
                 <motion.div v-if="posts.length" :variants="fadeUp" class="mt-8">
@@ -310,36 +431,38 @@ const listContainer = staggerContainer(0.05);
                 </motion.div>
 
                 <div v-if="posts.length && !filteredPosts.length" class="mt-8 text-sm text-ink-subtle">
-                    no posts match.
-                    <button @click="clearFilters" class="text-ink-mint ml-1 cursor-pointer">clear</button>
+                    <template v-if="searchingBodies">searching…</template>
+                    <template v-else>
+                        no posts match.
+                        <button @click="clearFilters" class="text-ink-mint ml-1 cursor-pointer">clear</button>
+                    </template>
                 </div>
 
                 <div v-else-if="!posts.length" class="mt-10 text-sm text-ink-subtle">nothing here yet.</div>
 
                 <motion.div v-else :variants="fadeUp" class="mt-6 divide-y divide-ink-surface/30">
-                    <button
+                    <router-link
                         v-for="post in filteredPosts"
                         :key="post.id"
-                        type="button"
-                        @click="openPost(post.slug)"
-                        class="group w-full text-left py-4 cursor-pointer block"
+                        :to="postPath(post.slug)"
+                        class="group w-full text-left py-4 block"
                     >
                         <div class="flex items-baseline justify-between gap-4">
                             <span class="text-ink-text group-hover:text-ink-mint transition-colors leading-snug">
                                 {{ post.title }}
                             </span>
-                            <time class="text-sm text-ink-subtle flex-shrink-0">
+                            <time :datetime="post.date" class="text-sm text-ink-subtle flex-shrink-0">
                                 {{ formatDate(post.date) }}<span class="hidden sm:inline" v-if="post.readingTime"> · {{ post.readingTime }} min</span>
                             </time>
                         </div>
-                    </button>
+                    </router-link>
                 </motion.div>
             </motion.main>
 
             <main v-else-if="view === 'post' && currentPost" key="post" class="mt-12 post-detail-enter">
-                <button @click="goBack" class="text-sm text-ink-subtle hover:text-ink-mint transition-colors cursor-pointer">
+                <router-link :to="{ name: 'Blog', params: { slug: undefined }, query: listQuery }" class="text-sm text-ink-subtle hover:text-ink-mint transition-colors">
                     ← writing
-                </button>
+                </router-link>
 
                 <header class="mt-6">
                     <h1 class="text-2xl md:text-3xl font-medium tracking-tight text-ink-text leading-tight">
@@ -357,7 +480,9 @@ const listContainer = staggerContainer(0.05);
                             <a
                                 :href="`#${item.id}`"
                                 @click.prevent="scrollToHeading(item.id)"
-                                class="text-sm text-ink-subtle hover:text-ink-mint transition-colors"
+                                class="text-sm transition-colors"
+                                :class="activeHeadingId === item.id ? 'text-ink-mint' : 'text-ink-subtle hover:text-ink-text'"
+                                :aria-current="activeHeadingId === item.id ? 'true' : undefined"
                             >{{ item.text }}</a>
                         </li>
                     </ol>
@@ -370,51 +495,62 @@ const listContainer = staggerContainer(0.05);
                 ></article>
 
                 <nav class="mt-14 grid sm:grid-cols-2 gap-4 border-t border-ink-surface/40 pt-6">
-                    <button
+                    <router-link
                         v-if="adjacentPosts.prev"
-                        @click="openPost(adjacentPosts.prev.slug)"
-                        class="group text-left cursor-pointer"
+                        :to="postPath(adjacentPosts.prev.slug)"
+                        class="group text-left"
                     >
                         <div class="text-xs text-ink-subtle mb-1">older</div>
                         <div class="text-sm text-ink-text group-hover:text-ink-mint transition-colors truncate">
                             {{ adjacentPosts.prev.title }}
                         </div>
-                    </button>
+                    </router-link>
                     <div v-else></div>
 
-                    <button
+                    <router-link
                         v-if="adjacentPosts.next"
-                        @click="openPost(adjacentPosts.next.slug)"
-                        class="group text-left sm:text-right cursor-pointer"
+                        :to="postPath(adjacentPosts.next.slug)"
+                        class="group text-left sm:text-right"
                     >
                         <div class="text-xs text-ink-subtle mb-1">newer</div>
                         <div class="text-sm text-ink-text group-hover:text-ink-mint transition-colors truncate">
                             {{ adjacentPosts.next.title }}
                         </div>
-                    </button>
+                    </router-link>
                     <div v-else></div>
                 </nav>
 
                 <section v-if="relatedPosts.length" class="mt-12">
                     <h2 class="text-ink-text font-medium mb-1">related</h2>
                     <div class="divide-y divide-ink-surface/30">
-                        <button
+                        <router-link
                             v-for="post in relatedPosts"
                             :key="post.slug"
-                            @click="openPost(post.slug)"
-                            class="group w-full text-left py-3 cursor-pointer"
+                            :to="postPath(post.slug)"
+                            class="group w-full text-left py-3 block"
                         >
                             <div class="flex items-baseline justify-between gap-4">
                                 <span class="text-sm text-ink-text group-hover:text-ink-mint transition-colors truncate">{{ post.title }}</span>
-                                <time class="text-xs text-ink-subtle flex-shrink-0">{{ formatDate(post.date) }}</time>
+                                <time :datetime="post.date" class="text-xs text-ink-subtle flex-shrink-0">{{ formatDate(post.date) }}</time>
                             </div>
-                        </button>
+                        </router-link>
                     </div>
                 </section>
 
-                <button @click="goBack" class="mt-12 text-sm text-ink-subtle hover:text-ink-mint transition-colors cursor-pointer">
+                <router-link :to="{ name: 'Blog', params: { slug: undefined }, query: listQuery }" class="mt-12 inline-block text-sm text-ink-subtle hover:text-ink-mint transition-colors">
                     ← writing
-                </button>
+                </router-link>
+            </main>
+
+            <main v-else-if="view === 'missing'" key="missing" class="mt-12 post-detail-enter">
+                <h1 class="text-2xl md:text-3xl font-medium tracking-tight text-ink-text">no such post</h1>
+                <p class="mt-3 text-sm text-ink-subtle">
+                    nothing is published at <code class="bg-ink-surface/50 px-1.5 py-0.5">/blog/{{ missingSlug }}</code>.
+                    it may have been renamed.
+                </p>
+                <router-link :to="{ name: 'Blog', params: { slug: undefined } }" class="mt-8 inline-block text-sm text-ink-subtle hover:text-ink-mint transition-colors">
+                    ← writing
+                </router-link>
             </main>
 
             <SiteFooter />
